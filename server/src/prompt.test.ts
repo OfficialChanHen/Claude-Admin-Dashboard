@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 // The prompt module reads the session list from the database; tests use a stand-in.
 vi.mock('./db.js', () => ({ get: vi.fn(() => ({ id: 'sess-1' })), run: vi.fn() }))
-vi.mock('./config.js', () => ({ DATA_DIR: '/tmp', PORT: 4317 }))
+vi.mock('./config.js', () => ({ DATA_DIR: '/tmp', PORT: 4317, LOCAL_MODEL: { baseUrl: 'http://localhost:11434', name: 'qwen-test' } }))
 vi.mock('./stop.js', () => ({ notePid: vi.fn(), isRunning: vi.fn() }))
 vi.mock('./transcripts.js', () => ({ setSessionState: vi.fn(), noteJoined: vi.fn() }))
 
@@ -99,6 +99,12 @@ describe('claudeArgs', () => {
     expect(claudeArgs(req, null)).not.toContain('--model')
   })
 
+  it('runs on the configured local model, not the literal word "local"', () => {
+    expect(claudeArgs({ ...req, model: 'local' }, null)).toEqual([
+      '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--model', 'qwen-test',
+    ])
+  })
+
   it('names a new session up front, so it can be stopped later', () => {
     expect(claudeArgs(req, null, 'new-id').slice(0, 10)).toEqual(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--session-id', 'new-id'])
     expect(claudeArgs({ ...req, mode: 'continue' }, 'sess-1', 'sess-1')).not.toContain('--session-id')
@@ -178,5 +184,9 @@ describe('claudeEnv', () => {
     expect(claudeEnv(undefined, base)).toEqual(base)
     expect(claudeEnv('sonnet', base)).toEqual(base)
     expect(claudeEnv('opus', base)).toEqual(base)
+  })
+
+  it('points at the local server when you picked local', () => {
+    expect(claudeEnv('local', base)).toEqual({ ...base, ANTHROPIC_BASE_URL: 'http://localhost:11434', ANTHROPIC_AUTH_TOKEN: 'local', ANTHROPIC_API_KEY: '' })
   })
 })

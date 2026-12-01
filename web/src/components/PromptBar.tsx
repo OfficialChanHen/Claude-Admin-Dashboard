@@ -9,7 +9,7 @@ import { zoneColor } from './ProjectsPanel'
 export type SendOptions = { mode: 'new' | 'continue'; permissionMode: 'auto' | 'plan'; when: 'now' | 'later'; model?: Model }
 
 // Default leaves the model to your usual Claude Code setting.
-const MODELS = [['default', 'Default'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']] as const
+const MODELS = [['default', 'Default'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['local', 'Local']] as const
 type Model = Exclude<(typeof MODELS)[number][0], 'default'>
 
 function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -199,7 +199,7 @@ export function PromptBar({
             ['plan', 'Plan mode', 'Makes a plan and changes nothing until you say go'],
           ]} />
         )}
-        <Picker label="Model" value={model} onPick={(k) => { setModel(k); if (rememberModel(!!target)) store('hq.prompt.model', k) }} options={MODELS.map(([k, l]) => [k, l, k === 'default' ? 'Your usual Claude Code model' : ''] as const)} />
+        <Picker label="Model" value={model} onPick={(k) => { setModel(k); if (rememberModel(!!target)) store('hq.prompt.model', k) }} options={MODELS.map(([k, l]) => [k, l, k === 'default' ? 'Your usual Claude Code model' : k === 'local' ? 'Your own local server, not Anthropic' : ''] as const)} />
         <span className="prompt-ctx" title={target && project ? `${name} in ${project.name}` : name}>
           {project && <span className="zone" style={{ background: zoneColor(project.color) }} />}
           <span className="prompt-name">{name}</span>

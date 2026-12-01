@@ -1,3 +1,4 @@
+import { LOCAL_MODEL } from './config.js'
 import { all, get } from './db.js'
 
 // Token weights relative to plain input. Cache reads are cheap, 1h cache writes
@@ -35,6 +36,8 @@ function rates() {
 }
 
 export function cost(model: string | null, t: Tokens) {
+  // Your own server, not Anthropic's API: nothing here is billed.
+  if (model === LOCAL_MODEL.name) return 0
   const r = rates()
   return units(t) * (r.rates.get(model ?? '') ?? r.fallback)
 }

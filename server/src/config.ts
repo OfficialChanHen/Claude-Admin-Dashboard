@@ -18,6 +18,13 @@ export const WEB_DIST = path.join(ROOT, 'web', 'dist')
 // project, so the chat picks up none of their files, settings or git state.
 export const CHAT_DIR = process.env.HQ_CHAT_DIR ?? path.join(HOME, '.claude-hq', 'chat')
 
+// The local model picker runs Claude Code against this server instead of
+// Anthropic's API (an Ollama or llama.cpp instance serving /v1/messages).
+export const LOCAL_MODEL = {
+  baseUrl: process.env.HQ_LOCAL_MODEL_URL ?? 'http://localhost:11434',
+  name: process.env.HQ_LOCAL_MODEL_NAME ?? 'qwen3.6:35b-a3b',
+}
+
 export const CLAUDE_DIR = path.join(HOME, '.claude')
 export const TRANSCRIPTS_DIR = path.join(CLAUDE_DIR, 'projects')
 export const CLAUDE_STATE = path.join(HOME, '.claude.json')

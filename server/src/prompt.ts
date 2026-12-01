@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { DATA_DIR, PORT } from './config.js'
+import { DATA_DIR, LOCAL_MODEL, PORT } from './config.js'
 import { get, run } from './db.js'
 import { isRunning, notePid } from './stop.js'
 import { promptToolArgs } from './mcp.js'
@@ -19,7 +19,7 @@ export type PermissionMode = (typeof PERMISSION_MODES)[number]
 export type PromptMode = 'new' | 'continue'
 // The CLI's short names, so a prompt keeps working as new versions come out.
 // Without one, a prompt runs on your usual Claude Code model.
-export const MODELS = ['fable', 'opus', 'sonnet', 'haiku'] as const
+export const MODELS = ['fable', 'opus', 'sonnet', 'haiku', 'local'] as const
 export type Model = (typeof MODELS)[number]
 
 export type PromptBody = { projectId?: unknown; sessionId?: unknown; chat?: unknown; text?: unknown; mode?: unknown; permissionMode?: unknown; model?: unknown }
@@ -89,7 +89,7 @@ export function turnEnded(chunk: string) {
 export function claudeArgs(req: PromptRequest, resumeId: string | null, newId?: string, extra: string[] = []) {
   // Prompts go in as stream JSON so more can follow while the task runs.
   const args = ['-p', ...STREAM_ARGS, '--permission-mode', req.permissionMode, ...extra]
-  if (req.model) args.push('--model', req.model)
+  if (req.model) args.push('--model', req.model === 'local' ? LOCAL_MODEL.name : req.model)
   const resuming = req.mode === 'continue' ? resumeId : null
   if (resuming) args.push('--resume', resuming)
   // A new session gets an id up front, so HQ knows which process to stop for it.
@@ -101,11 +101,13 @@ export function claudeArgs(req: PromptRequest, resumeId: string | null, newId?: 
 }
 
 /**
- * Picking Haiku keeps the whole task cheap: its helpers run on Haiku too,
+ * Picking Local sends the whole task to your own server instead of Anthropic's
+ * API. Picking Haiku keeps the whole task cheap: its helpers run on Haiku too,
  * even ones asked for on a bigger model. Other picks leave helpers to your
  * usual settings.
  */
 export function claudeEnv(model: Model | undefined, base: NodeJS.ProcessEnv = process.env) {
+  if (model === 'local') return { ...base, ANTHROPIC_BASE_URL: LOCAL_MODEL.baseUrl, ANTHROPIC_AUTH_TOKEN: 'local', ANTHROPIC_API_KEY: '' }
   if (model !== 'haiku') return base
   return { ...base, CLAUDE_CODE_SUBAGENT_MODEL: 'haiku', CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1' }
 }
