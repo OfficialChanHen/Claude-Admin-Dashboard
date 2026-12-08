@@ -44,8 +44,8 @@ export function BudgetPanel({ projects, refreshKey }: { projects: Map<string, Pr
     <div className="budget">
       <p className="note">
         {budget.guard
-          ? `At ${budget.wrapAt}% of the 5 hour limit, sessions finish the step they are on and stop. At ${budget.stopAt}% new steps are held. `
-          : 'Sessions are not stopped near the 5 hour limit for now (HQ_GUARD=on brings it back). '}
+          ? `At ${budget.wrapAt}% of the 5 hour limit, sessions finish the step they are on and stop, leaving a prompt for what's left. At ${budget.stopAt}% new steps are held. `
+          : 'Sessions are not stopped near the 5 hour limit for now (HQ_GUARD=off turned it off). '}
         In the last {budget.spareMin} minutes before a reset, if nothing else is running, HQ finishes paused work. Saved prompts start only when you run them.
         A prompt you type past the limit still runs.
       </p>

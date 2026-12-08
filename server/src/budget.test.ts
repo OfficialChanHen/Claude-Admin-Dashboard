@@ -8,20 +8,20 @@ vi.mock('./projects.js', () => ({ listProjects: vi.fn(() => []) }))
 vi.mock('./prompt.js', () => ({ MAX_PROMPT: 20_000, PERMISSION_MODES: ['auto', 'acceptEdits', 'default', 'plan'], MODELS: ['fable', 'opus', 'sonnet', 'haiku'], runningPrompts: vi.fn(() => []), startPrompt: vi.fn() }))
 vi.mock('./config.js', () => ({
   ACTIVE_WINDOW_MS: 600_000,
-  BUDGET: { on: true, guard: true, wrapAt: 80, stopAt: 85, spareMs: 30 * 60_000, spareWrapAt: 95, spareStopAt: 99 },
+  BUDGET: { on: true, guard: true, wrapAt: 72, stopAt: 79, spareMs: 30 * 60_000, spareWrapAt: 95, spareStopAt: 99 },
 }))
 
-const { readBudget, Governor, canSpend } = await import('./budget.js')
+const { readBudget, Governor, findContinuation, canSpend } = await import('./budget.js')
 
 const NOW = Date.parse('2026-10-20T12:00:00Z')
 const at = (pct: number, minutesLeft: number) => ({ pct, resetsAt: new Date(NOW + minutesLeft * 60_000).toISOString() })
 
 describe('readBudget', () => {
-  it('wraps up at 80% and stops at 85%', () => {
-    expect(readBudget(at(79, 120), NOW).phase).toBe('ok')
-    expect(readBudget(at(80, 120), NOW).phase).toBe('wrap')
-    expect(readBudget(at(84.9, 120), NOW).phase).toBe('wrap')
-    expect(readBudget(at(85, 120), NOW).phase).toBe('stop')
+  it('wraps up at 72% and stops at 79%, short of 80%', () => {
+    expect(readBudget(at(71, 120), NOW).phase).toBe('ok')
+    expect(readBudget(at(72, 120), NOW).phase).toBe('wrap')
+    expect(readBudget(at(78.9, 120), NOW).phase).toBe('wrap')
+    expect(readBudget(at(79, 120), NOW).phase).toBe('stop')
   })
 
   it('lets the last half hour use what is left', () => {
@@ -41,12 +41,12 @@ describe('readBudget', () => {
   })
 
   it('does nothing when turned off or without numbers', () => {
-    expect(readBudget(at(99, 120), NOW, { on: false, guard: true, wrapAt: 80, stopAt: 85, spareMs: 0, spareWrapAt: 95, spareStopAt: 99 }).phase).toBe('ok')
+    expect(readBudget(at(99, 120), NOW, { on: false, guard: true, wrapAt: 72, stopAt: 79, spareMs: 0, spareWrapAt: 95, spareStopAt: 99 }).phase).toBe('ok')
     expect(readBudget(null, NOW).phase).toBe('ok')
   })
 
   it('never wraps up or stops with the guard off, but still spots spare usage', () => {
-    const cfg = { on: true, guard: false, wrapAt: 80, stopAt: 85, spareMs: 30 * 60_000, spareWrapAt: 95, spareStopAt: 99 }
+    const cfg = { on: true, guard: false, wrapAt: 72, stopAt: 79, spareMs: 30 * 60_000, spareWrapAt: 95, spareStopAt: 99 }
     expect(readBudget(at(99, 120), NOW, cfg).phase).toBe('ok')
     expect(readBudget(at(99, 25), NOW, cfg)).toMatchObject({ phase: 'ok', spare: true })
   })
@@ -57,8 +57,8 @@ function governor() {
   return { g: new Governor(store), store }
 }
 const ok = readBudget(at(50, 120), NOW)
-const wrap = readBudget(at(81, 120), NOW)
-const stop = readBudget(at(86, 120), NOW)
+const wrap = readBudget(at(74, 120), NOW)
+const stop = readBudget(at(80, 120), NOW)
 const s = 'sess-1'
 
 describe('Governor', () => {
@@ -68,23 +68,48 @@ describe('Governor', () => {
     expect(g.advise({ hook_event_name: 'PreToolUse', session_id: s }, ok)).toEqual({})
   })
 
+  it('reminds a typed prompt to weigh the cost before starting, under the limit', () => {
+    const { g } = governor()
+    const r = g.advise({ hook_event_name: 'UserPromptSubmit', session_id: s, prompt: 'add a feature' }, ok) as { hookSpecificOutput: { additionalContext: string } }
+    expect(r.hookSpecificOutput.additionalContext).toMatch(/50%.*estimate the total cost.*follow-ups/)
+    // No numbers yet: nothing to estimate against.
+    expect(g.advise({ hook_event_name: 'UserPromptSubmit', session_id: s, prompt: 'add a feature' }, readBudget(null, NOW))).toEqual({})
+  })
+
   it('asks for a wrap-up once per window, and marks the session paused', () => {
     const { g, store } = governor()
     const first = g.advise({ hook_event_name: 'PostToolUse', session_id: s }, wrap) as { hookSpecificOutput: { additionalContext: string } }
-    expect(first.hookSpecificOutput.additionalContext).toMatch(/81%.*Finish the step/)
+    expect(first.hookSpecificOutput.additionalContext).toMatch(/74%.*Finish the step.*NEXT:/)
     expect(store.pause).toHaveBeenCalledWith(s)
     expect(g.advise({ hook_event_name: 'PostToolUse', session_id: s }, wrap)).toEqual({})
     // Tools still run while wrapping up.
     expect(g.advise({ hook_event_name: 'PreToolUse', session_id: s }, wrap)).toEqual({})
   })
 
-  it('refuses new steps past the stop mark, then ends the turn if it keeps trying', () => {
+  it('refuses new steps past the stop mark, asking for a NEXT: line, then ends the turn if it keeps trying', () => {
     const { g } = governor()
     for (let i = 0; i < 3; i++) {
-      const r = g.advise({ hook_event_name: 'PreToolUse', session_id: s }, stop) as { hookSpecificOutput: { permissionDecision: string } }
-      expect(r.hookSpecificOutput.permissionDecision).toBe('deny')
+      const r = g.advise({ hook_event_name: 'PreToolUse', session_id: s }, stop) as { hookSpecificOutput: { permissionDecisionReason: string } }
+      expect(r.hookSpecificOutput.permissionDecisionReason).toMatch(/NEXT:/)
     }
     expect(g.advise({ hook_event_name: 'PreToolUse', session_id: s }, stop)).toMatchObject({ continue: false })
+  })
+
+  it('catches the "NEXT:" line a session leaves once it is past the wrap mark, once per window', () => {
+    const { g } = governor()
+    expect(g.catch(s, 'Done for now.\nNEXT: finish the migration script', ok)).toBeNull()
+    expect(g.catch(s, 'Done for now.\nNEXT: finish the migration script', wrap)).toBe('finish the migration script')
+    // Already caught for this window.
+    expect(g.catch(s, 'NEXT: finish the migration script', wrap)).toBeNull()
+    // A later window (after a reset) can catch again.
+    const nextWindow = readBudget({ pct: 74, resetsAt: new Date(NOW + 6 * 3600_000).toISOString() }, NOW)
+    expect(g.catch(s, 'NEXT: and now the tests', nextWindow)).toBe('and now the tests')
+  })
+
+  it("says nothing was caught when there is no NEXT: line, or when it's blank", () => {
+    const { g } = governor()
+    expect(g.catch(s, 'All done, nothing left.', wrap)).toBeNull()
+    expect(g.catch(s, 'NEXT:   ', wrap)).toBeNull()
   })
 
   it('lets you carry on when you prompt past the limit', () => {
@@ -121,6 +146,50 @@ describe('canSpend', () => {
     expect(canSpend(spare, { fetchedAt: NOW - 11 * 60_000 }, false, NOW)).toBe(false)
     expect(canSpend(ok, fresh, false, NOW)).toBe(false)
     expect(canSpend(readBudget(at(97, 20), NOW), fresh, false, NOW)).toBe(false)
+  })
+})
+
+describe('findContinuation', () => {
+  it('reads the text after a "NEXT:" line, case-insensitively, trimmed', () => {
+    expect(findContinuation('Done with the draft.\nnext:   finish the migration script  ')).toBe('finish the migration script')
+    expect(findContinuation('NEXT: one line only\nmore text after')).toBe('one line only')
+  })
+
+  it('finds nothing without a NEXT: line, or with nothing after it', () => {
+    expect(findContinuation('All done here.')).toBeNull()
+    expect(findContinuation('NEXT:   ')).toBeNull()
+  })
+})
+
+describe('startBudget wiring', async () => {
+  const db = await import('./db.js')
+  const { getLimits } = await import('./limits.js')
+  const { bus } = await import('./bus.js')
+  const hq = await import('./budget.js')
+
+  it('queues a "NEXT:" line only once the session is past the wrap mark, and only once per window', () => {
+    vi.mocked(db.run).mockClear()
+    hq.startBudget()
+    const handler = vi.mocked(bus.on).mock.calls.find(([name]) => name === 'event')?.[1] as (ev: unknown) => void
+    const say = (text: string) => handler({ kind: 'say', sessionId: 'sess-next', projectId: 'p', agentId: null, text, ts: Date.now() })
+    // The handler reads the live clock, so resetsAt has to be live-relative too.
+    const liveAt = (pct: number, minutesLeft: number) => ({ pct, resetsAt: new Date(Date.now() + minutesLeft * 60_000).toISOString() })
+
+    const queuedCalls = () => vi.mocked(db.run).mock.calls.filter((c) => typeof c[0] === 'string' && c[0].includes('INSERT INTO queue'))
+
+    vi.mocked(getLimits).mockReturnValue({ fiveHour: liveAt(50, 120) } as never) // ok: not caught
+    say('NEXT: keep polishing the edit flow')
+    expect(queuedCalls()).toHaveLength(0)
+
+    vi.mocked(getLimits).mockReturnValue({ fiveHour: liveAt(74, 120) } as never) // wrap: caught
+    say('Done with the draft.\nNEXT: keep polishing the edit flow')
+    expect(db.run).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO queue'), expect.any(String), 'p', 'keep polishing the edit flow', 'auto', null, expect.any(Number))
+    const callsSoFar = vi.mocked(db.run).mock.calls.length
+
+    say('NEXT: keep polishing the edit flow') // same window: no duplicate
+    expect(vi.mocked(db.run).mock.calls.length).toBe(callsSoFar)
+
+    vi.mocked(getLimits).mockReturnValue(null)
   })
 })
 

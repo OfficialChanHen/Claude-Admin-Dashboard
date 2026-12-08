@@ -7,12 +7,18 @@ import { getLimits, type Limits } from './limits.js'
 import { listProjects } from './projects.js'
 import { MAX_PROMPT, MODELS, PERMISSION_MODES, runningPrompts, startPrompt, type Model, type PermissionMode } from './prompt.js'
 
-// Keeps the 5 hour plan limit for you. Past the wrap-up mark, sessions are
-// told (through the hooks) to finish the step they are on and stop; a little
-// past that, new steps are refused. In the last half hour before the window
-// resets, whatever is left would go to waste, so HQ uses it to finish the work
-// it paused, one session at a time and only while nothing else is running.
-// Prompts you save for later are never started here; they wait for you to run them.
+// Keeps the 5 hour plan limit for you. Before the wrap-up mark, every typed
+// prompt is reminded to weigh the task's likely cost, follow-ups included,
+// against what is left. Past the wrap-up mark (70-75%), sessions are told
+// (through the hooks) to finish the step they are on and stop, ending with
+// either a one-line "done" or a line starting "NEXT:" naming exactly what is
+// left; HQ catches that line and saves it to the queue, so next session has a
+// specific prompt ready instead of a generic "carry on". A little past that
+// (short of 80%), new steps are refused outright. In the last half hour before
+// the window resets, whatever is left would go to waste, so HQ also uses it to
+// finish the work it paused, one session at a time and only while nothing else
+// is running. Prompts you save for later are never started here; they wait for
+// you to run them.
 
 export type Phase = 'ok' | 'wrap' | 'stop'
 export type Reading = { phase: Phase; spare: boolean; pct: number | null; resetsAt: number | null; window: string | null }
@@ -39,11 +45,22 @@ export type HookReply = Record<string, unknown>
 
 const pctText = (r: Reading) => `${Math.round(r.pct ?? 0)}%`
 
+const NEXT_LINE = /^NEXT:\s*(.+)$/im
+
+/** The exact continuation prompt a session left behind, if it left one. */
+export function findContinuation(text: string): string | null {
+  const m = text.match(NEXT_LINE)
+  const t = m?.[1]?.trim()
+  return t || null
+}
+
 /** What the hooks tell each session. Kept in memory: a restart only forgets who was warned. */
 export class Governor {
   private warned = new Map<string, string>()
   private passes = new Map<string, string>()
   private denials = new Map<string, number>()
+  /** One catch per session per window, so a later "NEXT:" line in the same wrap-up isn't queued twice. */
+  private caught = new Map<string, string>()
   /** Sessions HQ started on spare usage. Their prompts never earn a pass. */
   readonly pilot = new Set<string>()
 
@@ -60,7 +77,11 @@ export class Governor {
       // Prompts that start with a tag are Claude Code's own (task notices, wakeups), not you.
       const typed = !this.pilot.has(sid) && !(p.prompt ?? '').trimStart().startsWith('<')
       if (typed) this.store.takeOver(sid)
-      if (r.phase === 'ok' || !typed) return {}
+      if (!typed) return {}
+      if (r.phase === 'ok') {
+        if (r.pct == null) return {}
+        return context(ev, `HQ: the 5 hour plan limit is at ${pctText(r)}. Before starting, estimate the total cost of this task plus likely follow-ups against what is left.`)
+      }
       // You asked for more past the limit, so this session is yours until the window resets.
       this.passes.set(sid, key)
       return context(ev, `HQ: the 5 hour plan limit is at ${pctText(r)}. The user asked for this anyway, so HQ will not pause it, but keep the work short.`)
@@ -73,7 +94,7 @@ export class Governor {
       this.store.pause(sid)
       return context(
         ev,
-        `HQ: the 5 hour plan limit is at ${pctText(r)}. Finish the step you are on, leave the work in a state that builds, and stop. If the task is not done, end with a short list of what is left so it can be picked up after the reset.`,
+        `HQ: the 5 hour plan limit is at ${pctText(r)}. Finish the step you are on, leave the work in a state that builds, and stop. If the task is done, say so in one line. If it is not, end with a line starting "NEXT:" followed by the exact prompt to resume with — HQ saves that to the queue for next session.`,
       )
     }
 
@@ -87,11 +108,22 @@ export class Governor {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
           permissionDecision: 'deny',
-          permissionDecisionReason: `HQ: the 5 hour plan limit is at ${pctText(r)}, so new steps are paused until it resets. Do not try other tools. Reply with what is done and what is left, then stop.`,
+          permissionDecisionReason: `HQ: the 5 hour plan limit is at ${pctText(r)}, so new steps are paused until it resets. Do not try other tools. Reply with what is done. If anything is left, end with a line starting "NEXT:" followed by the exact prompt to resume with, then stop.`,
         },
       }
     }
     return {}
+  }
+
+  /** A session's own words, read for the "NEXT:" line the wrap-up or stop message asked for. */
+  catch(sid: string, text: string, r: Reading): string | null {
+    if (r.phase === 'ok') return null
+    const key = `${r.window}:${r.spare}`
+    if (this.caught.get(sid) === key) return null
+    const next = findContinuation(text)
+    if (!next) return null
+    this.caught.set(sid, key)
+    return next
   }
 }
 
@@ -255,5 +287,10 @@ export function startBudget() {
   // A session going idle can free the floor for the next job; wait a moment for others to settle.
   bus.on('event', (ev) => {
     if (ev.kind === 'limits' || (ev.kind === 'session' && ev.state !== 'working')) setTimeout(tick, 5_000).unref()
+    // A session wrapping up or stopped near the limit may have left a "NEXT:" line; queue it for next session.
+    if (ev.kind === 'say' && !ev.agentId && ev.projectId) {
+      const next = governor.catch(ev.sessionId, ev.text, currentBudget())
+      if (next) queuePrompt(ev.projectId, next, 'auto')
+    }
   })
 }

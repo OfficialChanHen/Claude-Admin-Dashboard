@@ -71,15 +71,16 @@ export const HIERARCHY = {
 }
 
 // The 5 hour budget (see budget.ts). Sessions are asked to wrap up at
-// HQ_WRAP_AT percent and kept from starting new steps at HQ_STOP_AT. In the
+// HQ_WRAP_AT percent (a check point in the 70-75% range) and kept from
+// starting new steps at HQ_STOP_AT, a hard stop short of 80%. In the
 // last HQ_SPARE_MIN minutes before the window resets, whatever is left goes to
-// paused and queued work. HQ_BUDGET=off turns all of it off. The wrap-up and
-// stop are off for now; HQ_GUARD=on brings them back.
+// paused and queued work. HQ_BUDGET=off turns all of it off. The guard is back
+// on by default; HQ_GUARD=off turns the wrap-up and stop off again.
 export const BUDGET = {
   on: process.env.HQ_BUDGET !== 'off',
-  guard: process.env.HQ_GUARD === 'on',
-  wrapAt: Number(process.env.HQ_WRAP_AT ?? 80),
-  stopAt: Number(process.env.HQ_STOP_AT ?? 85),
+  guard: process.env.HQ_GUARD !== 'off',
+  wrapAt: Number(process.env.HQ_WRAP_AT ?? 72),
+  stopAt: Number(process.env.HQ_STOP_AT ?? 79),
   spareMs: Number(process.env.HQ_SPARE_MIN ?? 30) * 60_000,
   spareWrapAt: 95,
   spareStopAt: 99,
